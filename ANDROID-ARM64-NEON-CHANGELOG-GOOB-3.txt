@@ -1,0 +1,25 @@
+GOOB 3 Android ARM64 NEON — Change Log
+
+1. Added a separate Android target to the root Makefile and src/makefile.
+   - NDK aarch64-linux-android24-clang
+   - ARMv8-A NEON baseline, cortex-a76 tuning only
+   - PIE executable and 16 KiB PT_LOAD alignment
+   - No DotProd requirement and no x86 PEXT flags
+
+2. Reused the existing AArch64 NEON NNUE forward kernels.
+   - No NEON kernel, search, evaluation arithmetic, or NNUE format changes.
+   - Scalar accumulator update loops remain unchanged for compiler auto-vectorization.
+
+3. Added an Android API 24 aligned allocation path using posix_memalign().
+   - Other platform allocation behavior is unchanged.
+
+4. Added .github/workflows/android.yml.
+   - Downloads GOOB 3.0 quantised.bin from the official release.
+   - Checks exact size 6,326,336 and SHA-256 before compiling.
+   - Embeds the network through the existing INCBIN(EmbeddedNet, EVALFILE).
+   - Verifies AArch64 PIE, Android linker, 16 KiB LOAD alignment, NEON opcodes,
+     and absence of libc++_shared.so.
+
+5. Updated README documentation and added Android port notes.
+
+No NNUE network file, training data, search code, or evaluation arithmetic was modified.

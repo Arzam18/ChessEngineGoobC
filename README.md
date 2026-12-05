@@ -6,7 +6,7 @@ UCI-compliant chess engine written in C by Gabriel Montes.
 
 ## Overview (GOOB 3)
 
-GOOB 3 is a major release featuring a custom-trained NNUE evaluation, modern alpha-beta search, Lazy SMP multithreading, Syzygy endgame tablebase support, and portable multi-ISA builds for Windows, Linux, and macOS.
+GOOB 3 is a major release featuring a custom-trained NNUE evaluation, modern alpha-beta search, Lazy SMP multithreading, Syzygy endgame tablebase support, and portable multi-ISA builds for Windows, Linux, and macOS, with an Android ARM64 NEON cross-build target.
 
 ### Highlights
 * **NNUE Evaluation:** `(768x4 -> 1024)x2 -> 1x8` SCReLU network with horizontal king mirroring, 4 factorized perspective king buckets, per-thread Finny table accumulator cache, and SIMD-accelerated inference (AVX-512, AVX2, ARM64 NEON, and scalar fallback).
@@ -21,6 +21,7 @@ Download the prebuilt archive for your platform from the [GitHub Releases](https
 * **Windows (x86-64):** `GOOB-3-win64-universal.zip` (static binary; autodetects AVX-512 / AVX2 / BMI2 / SSE4.2 / SSE2 at runtime).
 * **Linux (x86-64):** `GOOB-3-linux-x86-64-universal.tar.gz` (statically linked binary; autodetects CPU ISA at runtime).
 * **macOS:** Apple Silicon / Universal build (if macOS Gatekeeper blocks an unsigned binary, run `xattr -dr com.apple.quarantine <binary>` and `chmod +x <binary>`).
+* **Android:** The `make android` target builds an ARM64 NEON PIE executable with the Android NDK; the GOOB 3.0 `quantised.bin` network is embedded during compilation.
 
 ## Building from Source
 
@@ -47,6 +48,9 @@ make x86-64-v4     # AVX-512
 
 # Static Linux binary
 make -C src TARGET=linux STATIC=1 universal
+
+# Android ARM64 NEON (NDK r27c / API 24; download the release net first)
+make android CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
 ```
 
 For cross-building and testing macOS, Linux, and Windows binaries via Docker, see [tools/cross/README.md](tools/cross/README.md).
