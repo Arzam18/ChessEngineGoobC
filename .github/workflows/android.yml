@@ -1,0 +1,144 @@
+name: GOOB 3 Android ARM64 NEON
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android ARM64 NEON (API 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ANDROID_API: 24
+      NDK_VERSION: 27.2.12479018
+      NNUE_SHA256: 7f18a0fbfca4b50108a190fc0c40c86c78df513ceffb378c122a2ef4781a5526
+      NNUE_SIZE: 6326336
+      NNUE_URL: https://github.com/Gabrielkaos/ChessEngineGoobC/releases/download/3.0/quantised.bin
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK r27c
+        run: sdkmanager --install "ndk;${NDK_VERSION}"
+
+      - name: Download and verify GOOB 3.0 NNUE network
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p src/weights
+          curl --fail --location --retry 3 --retry-all-errors \
+            "$NNUE_URL" \
+            --output src/weights/quantised.bin
+
+          actual_size="$(wc -c < src/weights/quantised.bin | tr -d ' ')"
+          test "$actual_size" = "$NNUE_SIZE" || {
+            echo "Unexpected NNUE size: ${actual_size} (expected ${NNUE_SIZE})" >&2
+            exit 1
+          }
+
+          printf '%s  %s\n' "$NNUE_SHA256" src/weights/quantised.bin | sha256sum --check --status
+          echo "Verified GOOB 3.0 NNUE: ${actual_size} bytes, SHA-256 ${NNUE_SHA256}"
+
+      - name: Build Android ARM64 NEON executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang"
+
+          test -x "$CC"
+          "$CC" --version
+          target_macros="$("$CC" -dM -E -x c /dev/null)"
+          grep -q '^#define __ANDROID__ 1$' <<< "$target_macros"
+          grep -q '^#define __aarch64__ 1$' <<< "$target_macros"
+          grep -q '^#define __ARM_NEON 1$' <<< "$target_macros"
+
+          # The upstream NNUE loader already embeds EVALFILE with INCBIN.
+          # The verified release net at src/weights/quantised.bin is compiled
+          # directly into the executable; no separate net is needed at runtime.
+          make -C src clean
+          make android CC="$CC"
+
+          BIN="src/bin/android/GOOB-3-android-arm64-neon"
+          test -s "$BIN"
+          echo "GOOB_BIN=$BIN" >> "$GITHUB_ENV"
+          echo "NDK_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - name: Verify Android ELF and NEON code generation
+        shell: bash
+        run: |
+          set -euo pipefail
+          READELF="$NDK_TOOLCHAIN/llvm-readelf"
+          OBJDUMP="$NDK_TOOLCHAIN/llvm-objdump"
+
+          file "$GOOB_BIN"
+          "$READELF" -hW "$GOOB_BIN" | tee /tmp/goob-elf-header.txt
+          grep -Eq 'Machine:[[:space:]]+AArch64' /tmp/goob-elf-header.txt
+          grep -Eq 'Type:[[:space:]]+DYN' /tmp/goob-elf-header.txt
+
+          "$READELF" -lW "$GOOB_BIN" | tee /tmp/goob-program-headers.txt
+          grep -Fq '/system/bin/linker64' /tmp/goob-program-headers.txt
+
+          python3 - "$READELF" "$GOOB_BIN" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          readelf, binary = sys.argv[1:]
+          output = subprocess.check_output([readelf, "-lW", binary], text=True)
+          load_lines = [line for line in output.splitlines() if re.match(r"\s*LOAD\s", line)]
+          if not load_lines:
+              raise SystemExit("No PT_LOAD segments found")
+          alignments = [int(line.split()[-1], 0) for line in load_lines]
+          if any(value < 0x4000 for value in alignments):
+              raise SystemExit(f"PT_LOAD alignment below 16 KiB: {alignments}")
+          print("Verified PT_LOAD alignment:", ", ".join(hex(value) for value in alignments))
+          PY
+
+          "$READELF" -dW "$GOOB_BIN" | tee /tmp/goob-dynamic.txt
+          if grep -Fq 'libc++_shared.so' /tmp/goob-dynamic.txt; then
+            echo "Unexpected libc++_shared.so dependency" >&2
+            exit 1
+          fi
+
+          "$OBJDUMP" -d "$GOOB_BIN" > /tmp/goob-disassembly.txt
+          if ! grep -Eq '\bsmlal2?\b' /tmp/goob-disassembly.txt; then
+            echo "Expected ARM NEON widening multiply-accumulate instructions were not found" >&2
+            exit 1
+          fi
+
+          echo "Verified: AArch64 PIE, Android linker, 16 KiB PT_LOAD alignment, NEON instructions, no libc++_shared.so."
+
+      - name: Record artifact checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$(dirname "$GOOB_BIN")" && sha256sum "$(basename "$GOOB_BIN")") \
+            | tee GOOB-3-android-arm64-neon.sha256
+          {
+            echo "### GOOB 3 Android ARM64 NEON"
+            echo
+            echo "- NDK: r27c (${NDK_VERSION}), Android API ${ANDROID_API}"
+            echo "- ISA: ARMv8-A NEON (no DotProd requirement)"
+            echo "- NNUE: embedded GOOB 3.0 release network (SHA-256 ${NNUE_SHA256})"
+            echo "- ELF: AArch64 PIE, Android linker, 16 KiB PT_LOAD alignment"
+            echo "- Binary SHA-256: \`$(cut -d ' ' -f1 GOOB-3-android-arm64-neon.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload engine-only artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GOOB-3-Android-ARM64-NEON
+          path: |
+            src/bin/android/GOOB-3-android-arm64-neon
+            GOOB-3-android-arm64-neon.sha256
+          if-no-files-found: error
+          retention-days: 30
