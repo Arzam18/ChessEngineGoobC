@@ -143,9 +143,11 @@ This directory contains the complete C source code for **GOOB 3**, a high-perfor
 * **[`bin/linux/`](file:///home/gabriel/Desktop/ChessEngineGoobC/src/bin/linux/):** Output directory for compiled Linux binaries (e.g., `GOOB-3-native`, `GOOB-3-universal`).
 * **`bin/windows/`:** Output directory for compiled Windows `.exe` binaries (e.g., `GOOB-3-universal.exe`, `GOOB-3-x86-64-v3.exe`).
 * **`bin/mac/`:** Output directory for compiled macOS binaries (e.g., `GOOB-3-apple-silicon`, `GOOB-3-native`).
+* **`bin/android/`:** Output directory for the Android ARM64 NEON binary (`GOOB-3-android-arm64-neon`).
 * **`obj/<target>/<arch>/`:** Per-OS, per-ISA object directories (`obj/mac/`, `obj/linux/`, `obj/windows/`) so multi-OS builds never clobber each other's object files.
 * **[`weights/`](file:///home/gabriel/Desktop/ChessEngineGoobC/src/weights/):** Quantized NNUE weights. Not tracked in git (see `.gitignore`), but required to build:
   * `quantised.bin`: Production network (`GOOBNNUE` v2, 6,326,336 bytes, horizontal king mirroring `NNUE_MIRROR=1` + 4 factorized king buckets `NNUE_KING_BUCKETS=4`), embedded into the binary at build time through `incbin` (`EVALFILE` in the makefile). `EvalFile` loads a different file at runtime. Since 2026-11-10 this is the NNUE Round 2 Gen-3 net (`tools/nnue_project/checkpoints/exp_r2_gen3/A`, sha256 `7f18a0fb…`, +6.9 ± 4.6 Elo over the previous net; `bench.py 12` 887,490 nodes).
+  * Android CI downloads the GOOB 3.0 release network into this path and verifies its SHA-256 before compiling. The existing `INCBIN(EmbeddedNet, EVALFILE)` assembler include embeds the complete network in the Android executable; the network file is not required at runtime.
   * `quantised_d1_50m_old.bin`: Previous production network until 2026-11-10 (`exp_datagen_d1_50m`, same architecture, 6,326,336 bytes, read-only; `bench.py 12` 1,083,787 nodes).
   * `quantised_mirror_1bkt_old.bin`: Previous Phase 3 accepted network (`NNUE_MIRROR=1, NNUE_KING_BUCKETS=1`, 1,607,744 bytes).
   * `quantised_phase1_control.bin`: Previous Phase 1 control fine-tuned unmirrored network (`NNUE_MIRROR=0, NNUE_KING_BUCKETS=1`).
@@ -163,6 +165,7 @@ The build system is managed via [`src/makefile`](file:///home/gabriel/Desktop/Ch
 | :--- | :--- | :--- |
 | `make universal` | Multi-ISA binary with runtime CPU dispatch (SSE4.2 $\to$ AVX2 $\to$ AVX-512) | **Default distribution binary (Linux / Windows)** |
 | `make apple-silicon` | Apple Silicon `arm64` build (`-mcpu=apple-m1`, `-flto`, `-DPLATFORM_MAC`; `-arch arm64` added only when `$(CC)` is clang, since GCC rejects it; no `-DUSE_PEXT`) | **Default distribution binary (macOS M1–M5+)**; also a clang cross-build on Intel Macs |
+| `make android` (`TARGET=android`) | Android NDK `aarch64-linux-android24-clang`, ARMv8-A NEON (`-march=armv8-a+simd`), PIE, 16 KiB ELF segment alignment | Android ARM64 NEON engine; no DotProd requirement |
 | `make mac` | Builds the macOS default for the host: `apple-silicon` on Apple Silicon, `universal` on an Intel Mac (which gets the full x86 tier list) | macOS convenience target |
 | `make native` | Optimized specifically for the host CPU (`-mcpu=native` on Apple Silicon, `-march=native` elsewhere; `-DUSE_PEXT` only on x86 hosts) | Local performance & benchmarking (e.g. M5 Mac) |
 | `make x86-64-v4` | Requires AVX-512 (F, BW, VL, DQ) | High-end server / modern Intel & AMD Zen 4/5 |
@@ -182,6 +185,9 @@ make -C src native
 # Build portable Apple Silicon macOS binary (outputs src/bin/mac/GOOB-3-apple-silicon;
 # `make mac` builds this on Apple Silicon and `universal` on an Intel Mac):
 make apple-silicon
+
+# Build Android ARM64 NEON from the repository root (NDK r27c / API 24):
+make android CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
 
 # Build host-tuned macOS binary (e.g. Apple M5, outputs src/bin/mac/GOOB-3-native):
 make native

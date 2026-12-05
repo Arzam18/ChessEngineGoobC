@@ -33,6 +33,17 @@ static inline void* goob_aligned_alloc(size_t align, size_t size) {
 static inline void goob_aligned_free(void* ptr) {
     if (ptr) _aligned_free(ptr);
 }
+#elif defined(__ANDROID__)
+/* Android's aligned_alloc() was introduced at API 28. Keep API 24 support
+ * by using the POSIX allocator, which is available on older Android releases. */
+static inline void* goob_aligned_alloc(size_t align, size_t size) {
+    void* ptr = NULL;
+    if (posix_memalign(&ptr, align, size) != 0) return NULL;
+    return ptr;
+}
+static inline void goob_aligned_free(void* ptr) {
+    free(ptr);
+}
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 static inline void* goob_aligned_alloc(size_t align, size_t size) {
     size = (size + align - 1) & ~(align - 1);
