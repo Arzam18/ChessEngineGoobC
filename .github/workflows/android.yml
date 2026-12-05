@@ -1,3 +1,4 @@
+
 name: GOOB 3 Android ARM64 NEON
 
 on:
@@ -24,6 +25,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android NDK r27c
         run: sdkmanager --install "ndk;${NDK_VERSION}"
