@@ -1,0 +1,30 @@
+GOOB 4-BETA Android ARM64 NEON — Change Log
+
+1. Rebased the Android port on the newer GOOB 4-BETA source.
+   - Preserved all new search, board, TT, time-management, NNUE architecture,
+     and evaluation changes.
+   - Did not copy GOOB 3 engine implementation files over the newer source.
+
+2. Restored Android target support in src/makefile.
+   - ARMv8-A NEON baseline, API 24+, NDK r27c.
+   - PIE output and 16 KiB PT_LOAD alignment.
+   - Explicit single ARM64 NEON artifact; no x86 flags or SDOT requirement.
+
+3. Restored API-24-safe aligned allocation in src/defs.h.
+   - Uses posix_memalign/free on Android instead of aligned_alloc (API 28+).
+
+4. Preserved the newer source's own ARM64 NNUE NEON kernels.
+   - Both standard SCReLU and optional Pairwise CReLU branches remain present.
+   - No network format, accumulator arithmetic, or evaluation precision changes.
+
+5. Added GitHub Actions validation for the GOOB 4 Phase 3.3 production network.
+   - Requires src/weights/quantised.bin in the fork.
+   - Verifies 6,326,336 bytes and SHA-256
+     ea94179289f76eb83973bdaee8f6b1b81675ac71ba0695c5515cc19da99842f4.
+   - Does not download or substitute the older GOOB 3 network.
+
+6. CI verifies Android ELF properties, 16 KiB segment alignment, and NEON codegen.
+   - Rejects SDOT in the ARMv8-A baseline artifact.
+
+Full Android NDK compilation and device-side UCI testing must be confirmed by CI
+and on the target Android device before tournament use.
