@@ -20,6 +20,8 @@
 #   macOS  : bin/mac/GOOB-4-BETA-apple-silicon   (Apple Silicon arm64, M1-M5+)
 #            bin/mac/GOOB-4-BETA-native          (host-tuned, e.g. M5)
 #
+#   Android: bin/android/GOOB-4-BETA-android-arm64-neon (NDK ARM64, API 24+)
+#
 # ISA tier summary
 # -----------------------------------------------------------------------------
 #  universal    : Single binary containing AVX-512, AVX2, BMI2, SSE4.2, and
@@ -48,7 +50,7 @@
 #  * macOS: Apple Silicon hosts get apple-silicon + native; Intel Macs get the
 #    full x86 tier list (default: universal) plus an apple-silicon cross-build.
 #    `-arch arm64` is only passed when $(CC) is clang (GCC rejects it).
-#  * On Linux/macOS we link with -pthread (tinycthread wraps pthreads).
+#  * On Linux/macOS/Android we link with -pthread (tinycthread wraps pthreads).
 #    On Windows we link without -pthread (tinycthread uses Win32 API directly),
 #    with -static (no missing DLL dependencies), and with a 16MB stack.
 #  * tbprobe.c detects _WIN32 at compile time for its own platform paths.
@@ -114,6 +116,16 @@ ifeq ($(TARGET),windows)
     OUTDIR         := bin/windows
     LTO_FLAG       := -flto=auto
     LDFLAGS        := -lm $(LTO_FLAG) -static -Wl,--stack,16777216
+else ifeq ($(TARGET),android)
+    ifeq ($(origin CC),default)
+        CC := clang
+    endif
+    EXE            :=
+    THREAD_FLAGS   := -pthread
+    PLATFORM_FLAGS := -DPLATFORM_ANDROID
+    OUTDIR         := bin/android
+    LTO_FLAG       := -flto
+    LDFLAGS        := -lm $(LTO_FLAG) -pthread -fPIE -pie -Wl,-z,max-page-size=16384
 else ifeq ($(TARGET),mac)
     ifeq ($(origin CC),default)
         CC := cc
@@ -201,6 +213,7 @@ MARCH_x86-64        := -march=x86-64 $(PEXT_FLAG)
 MARCH_x86-64-v2     := -march=x86-64-v2 $(PEXT_FLAG)
 MARCH_x86-64-v3     := -march=x86-64-v3 $(PEXT_FLAG)
 MARCH_x86-64-v4     := -march=x86-64-v4 $(PEXT_FLAG)
+MARCH_android-arm64-neon := -fPIE -march=armv8-a+simd -mtune=cortex-a76
 ifeq ($(CC_IS_CLANG),1)
     MARCH_apple-silicon := -arch arm64 -mcpu=apple-m1
 else
@@ -256,7 +269,9 @@ endef
 
 # Expand rules for every architecture tier
 X86_ARCHS := universal x86-64 x86-64-v2 x86-64-v3 x86-64-v4 native
-ifeq ($(TARGET),mac)
+ifeq ($(TARGET),android)
+    ARCHS := android-arm64-neon
+else ifeq ($(TARGET),mac)
     ifeq ($(HOST_ARM64),1)
         ARCHS       := apple-silicon native
         MAC_DEFAULT := apple-silicon
@@ -286,8 +301,10 @@ datagen: native
 # ---------------------------------------------------------------------------
 # Default target – build universal (x86-64) or apple-silicon (macOS)
 # ---------------------------------------------------------------------------
-.PHONY: all universal-default
-ifeq ($(TARGET),mac)
+.PHONY: all universal-default android
+ifeq ($(TARGET),android)
+    .DEFAULT_GOAL := android
+else ifeq ($(TARGET),mac)
     .DEFAULT_GOAL := $(MAC_DEFAULT)
 else
     .DEFAULT_GOAL := universal
@@ -297,7 +314,7 @@ all: $(ALL_BINS)
 # ---------------------------------------------------------------------------
 # OS explicit targets
 # ---------------------------------------------------------------------------
-.PHONY: windows win linux mac macos
+.PHONY: windows win linux mac macos android
 windows win:
 	$(MAKE) TARGET=windows universal
 
@@ -306,6 +323,9 @@ linux:
 
 mac macos:
 	$(MAKE) TARGET=mac
+
+# Build the Android ARM64 NEON binary using the NDK compiler supplied via CC.
+android: android-arm64-neon
 
 ifneq ($(TARGET),mac)
 .PHONY: apple-silicon
@@ -328,6 +348,7 @@ clean:
 	@$(call RMDIR_CMD,bin/windows)
 	@$(call RMDIR_CMD,bin/linux)
 	@$(call RMDIR_CMD,bin/mac)
+	@$(call RMDIR_CMD,bin/android)
 	@$(call RM_CMD,.depend)
 
 # ---------------------------------------------------------------------------

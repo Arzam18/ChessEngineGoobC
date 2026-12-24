@@ -33,6 +33,18 @@ static inline void* goob_aligned_alloc(size_t align, size_t size) {
 static inline void goob_aligned_free(void* ptr) {
     if (ptr) _aligned_free(ptr);
 }
+#elif defined(__ANDROID__)
+/* Android's aligned_alloc() is only available from API 28. Use the POSIX
+ * allocator so the API-24 baseline can still create 64-byte-aligned NNUE,
+ * transposition-table, and search-thread allocations. */
+static inline void* goob_aligned_alloc(size_t align, size_t size) {
+    void* ptr = NULL;
+    if (posix_memalign(&ptr, align, size) != 0) return NULL;
+    return ptr;
+}
+static inline void goob_aligned_free(void* ptr) {
+    free(ptr);
+}
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 static inline void* goob_aligned_alloc(size_t align, size_t size) {
     size = (size + align - 1) & ~(align - 1);
