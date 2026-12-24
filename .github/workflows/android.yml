@@ -1,0 +1,169 @@
+name: GOOB 4-BETA Android ARM64 NEON
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build GOOB 4-BETA Android ARM64 NEON (API 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ANDROID_API: 24
+      NDK_VERSION: 27.2.12479018
+      NNUE_SIZE: 6326336
+      NNUE_SHA256: ea94179289f76eb83973bdaee8f6b1b81675ac71ba0695c5515cc19da99842f4
+      NNUE_FILE: src/weights/quantised.bin
+      NNUE_MIRROR: 1
+      NNUE_KING_BUCKETS: 4
+      NNUE_HIDDEN_SIZE: 1024
+      NNUE_PAIRWISE: 0
+
+    steps:
+      - name: Checkout fork and its network asset
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android NDK r27c
+        shell: bash
+        run: sdkmanager --install "ndk;${NDK_VERSION}"
+
+      - name: Verify current GOOB 4 production NNUE
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$NNUE_FILE" || {
+            echo "Missing $NNUE_FILE. Add the GOOB 4 Phase 3.3 production network to your fork before building." >&2
+            exit 1
+          }
+          actual_size="$(wc -c < "$NNUE_FILE" | tr -d ' ')"
+          test "$actual_size" = "$NNUE_SIZE" || {
+            echo "Unexpected NNUE size: ${actual_size} (expected ${NNUE_SIZE})" >&2
+            exit 1
+          }
+          actual_sha="$(sha256sum "$NNUE_FILE" | cut -d ' ' -f1)"
+          test "$actual_sha" = "$NNUE_SHA256" || {
+            echo "Wrong NNUE network: ${actual_sha}" >&2
+            echo "Expected GOOB 4 Phase 3.3 net: ${NNUE_SHA256}" >&2
+            exit 1
+          }
+          echo "Verified GOOB 4 Phase 3.3 NNUE: ${actual_size} bytes, SHA-256 ${actual_sha}"
+
+      - name: Configure Android NDK ARM64 toolchain
+        id: ndk
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang"
+          test -x "$CC"
+          "$CC" --version
+          target_macros="$("$CC" -dM -E -x c /dev/null)"
+          grep -q '^#define __ANDROID__ 1$' <<< "$target_macros"
+          grep -q '^#define __aarch64__ 1$' <<< "$target_macros"
+          grep -q '^#define __ARM_NEON 1$' <<< "$target_macros"
+          echo "cc=$CC" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$TOOLCHAIN" >> "$GITHUB_OUTPUT"
+
+      - name: Build GOOB 4-BETA Android ARM64 NEON executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C src TARGET=android clean
+          make -C src \
+            TARGET=android \
+            CC="${{ steps.ndk.outputs.cc }}" \
+            NNUE_MIRROR="$NNUE_MIRROR" \
+            NNUE_KING_BUCKETS="$NNUE_KING_BUCKETS" \
+            NNUE_HIDDEN_SIZE="$NNUE_HIDDEN_SIZE" \
+            NNUE_PAIRWISE="$NNUE_PAIRWISE" \
+            -j"$(nproc)" android
+          BIN="src/bin/android/GOOB-4-BETA-android-arm64-neon"
+          test -s "$BIN"
+          echo "GOOB_BIN=$BIN" >> "$GITHUB_ENV"
+
+      - name: Verify Android ELF and ARMv8-A NEON code generation
+        shell: bash
+        env:
+          TOOLCHAIN: ${{ steps.ndk.outputs.toolchain }}
+        run: |
+          set -euo pipefail
+          READELF="$TOOLCHAIN/llvm-readelf"
+          OBJDUMP="$TOOLCHAIN/llvm-objdump"
+          file "$GOOB_BIN"
+
+          "$READELF" -hW "$GOOB_BIN" | tee /tmp/goob-elf-header.txt
+          grep -Eq 'Machine:[[:space:]]+AArch64' /tmp/goob-elf-header.txt
+          grep -Eq 'Type:[[:space:]]+DYN' /tmp/goob-elf-header.txt
+
+          "$READELF" -lW "$GOOB_BIN" | tee /tmp/goob-program-headers.txt
+          grep -Fq '/system/bin/linker64' /tmp/goob-program-headers.txt
+          python3 - "$READELF" "$GOOB_BIN" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          readelf, binary = sys.argv[1:]
+          output = subprocess.check_output([readelf, "-lW", binary], text=True)
+          load_lines = [line for line in output.splitlines() if re.match(r"\s*LOAD\s", line)]
+          if not load_lines:
+              raise SystemExit("No PT_LOAD segments found")
+          alignments = [int(line.split()[-1], 0) for line in load_lines]
+          if any(value < 0x4000 for value in alignments):
+              raise SystemExit(f"PT_LOAD alignment below 16 KiB: {alignments}")
+          print("Verified PT_LOAD alignment:", ", ".join(hex(value) for value in alignments))
+          PY
+
+          "$READELF" -dW "$GOOB_BIN" | tee /tmp/goob-dynamic.txt
+          if grep -Fq 'libc++_shared.so' /tmp/goob-dynamic.txt; then
+            echo "Unexpected libc++_shared.so dependency" >&2
+            exit 1
+          fi
+
+          "$OBJDUMP" -d "$GOOB_BIN" > /tmp/goob-disassembly.txt
+          if ! grep -Eq '\bsmlal2?\b' /tmp/goob-disassembly.txt; then
+            echo "Expected ARM NEON widening multiply-accumulate instructions were not found" >&2
+            exit 1
+          fi
+          if grep -Eq '\bsdot\b' /tmp/goob-disassembly.txt; then
+            echo "Unexpected DotProd instruction in the ARMv8-A baseline binary" >&2
+            exit 1
+          fi
+          echo "Verified: AArch64 PIE, Android linker, 16 KiB PT_LOAD alignment, NEON instructions, no SDOT, no libc++_shared.so."
+
+      - name: Record binary checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$(dirname "$GOOB_BIN")" && sha256sum "$(basename "$GOOB_BIN")") \
+            | tee GOOB-4-BETA-android-arm64-neon.sha256
+          {
+            echo "### GOOB 4-BETA Android ARM64 NEON"
+            echo
+            echo "- NDK: r27c (${NDK_VERSION}), Android API ${ANDROID_API}"
+            echo "- ISA: ARMv8-A NEON baseline; no DotProd instructions required"
+            echo "- NNUE: GOOB 4 Phase 3.3 production network (${NNUE_SIZE} bytes; SHA-256 ${NNUE_SHA256})"
+            echo "- Architecture: mirror=${NNUE_MIRROR}, king buckets=${NNUE_KING_BUCKETS}, hidden=${NNUE_HIDDEN_SIZE}, pairwise=${NNUE_PAIRWISE}"
+            echo "- ELF: AArch64 PIE, Android linker, 16 KiB PT_LOAD alignment"
+            echo "- Binary SHA-256: \`$(cut -d ' ' -f1 GOOB-4-BETA-android-arm64-neon.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload engine-only artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GOOB-4-BETA-Android-ARM64-NEON
+          path: |
+            src/bin/android/GOOB-4-BETA-android-arm64-neon
+            GOOB-4-BETA-android-arm64-neon.sha256
+          if-no-files-found: error
+          retention-days: 30
